@@ -1,0 +1,651 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Flappy Goose: Dutch Edition</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #1e293b;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            touch-action: none;
+            /* Prevent scrolling on touch */
+        }
+
+        #game-container {
+            position: relative;
+            width: 100%;
+            max-width: 480px;
+            height: 100%;
+            max-height: 720px;
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
+            background: #87CEEB;
+            /* Sky blue fallback */
+            overflow: hidden;
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        .ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+        }
+
+        .hidden {
+            display: none !important;
+        }
+
+        .dutch-flag-text {
+            background: linear-gradient(to bottom, #AE1C28 33%, #FFFFFF 33%, #FFFFFF 66%, #21468B 66%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            filter: drop-shadow(2px 2px 0px rgba(0, 0, 0, 0.8));
+        }
+
+        .text-shadow {
+            text-shadow: 2px 2px 0px #000, -1px -1px 0px #000, 1px -1px 0px #000, -1px 1px 0px #000;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div id="game-container">
+        <canvas id="gameCanvas" width="480" height="720"></canvas>
+
+        <!-- Start Screen -->
+        <div id="start-screen" class="ui-layer">
+            <h1 class="text-5xl font-black mb-4 dutch-flag-text uppercase tracking-wider">Flappy Goose</h1>
+            <p class="text-white text-xl font-bold text-shadow mb-8">Dutch Edition</p>
+            <div class="bg-white/20 p-4 rounded-xl backdrop-blur-sm border-2 border-white/50">
+                <p class="text-white font-bold text-shadow text-lg">Tap, Click, or Space to Flap</p>
+                <p class="text-white text-sm mt-2 font-semibold">Dodge the windmills!</p>
+            </div>
+        </div>
+
+        <!-- Score Display -->
+        <div id="score-display" class="ui-layer justify-start pt-12 hidden">
+            <h2 id="current-score" class="text-6xl font-black text-white text-shadow">0</h2>
+        </div>
+
+        <!-- Game Over Screen -->
+        <div id="game-over-screen" class="ui-layer hidden bg-black/40 backdrop-blur-sm">
+            <h2 class="text-5xl font-black text-red-500 text-shadow mb-2 uppercase">Game Over</h2>
+
+            <div class="bg-[#facc15] border-4 border-[#b45309] rounded-xl p-6 shadow-2xl mt-4 w-3/4 max-w-sm">
+                <p class="text-[#78350f] font-bold text-xl uppercase mb-1">Score</p>
+                <p id="final-score" class="text-4xl font-black text-white text-shadow mb-4">0</p>
+
+                <p class="text-[#78350f] font-bold text-xl uppercase mb-1">Best</p>
+                <p id="best-score" class="text-4xl font-black text-white text-shadow">0</p>
+            </div>
+
+            <p class="text-white font-bold text-shadow text-xl mt-8 animate-pulse">Tap to Restart</p>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // UI Elements
+        const startScreen = document.getElementById('start-screen');
+        const scoreDisplay = document.getElementById('score-display');
+        const currentScoreEl = document.getElementById('current-score');
+        const gameOverScreen = document.getElementById('game-over-screen');
+        const finalScoreEl = document.getElementById('final-score');
+        const bestScoreEl = document.getElementById('best-score');
+
+        // Game Variables
+        let frames = 0;
+        let score = 0;
+        let bestScore = localStorage.getItem('flappyGooseBest') || 0;
+        let gameState = 'START'; // START, PLAYING, GAMEOVER
+        let gameSpeed = 2.5;
+
+        // Audio Context for Honk
+        let audioCtx;
+        function playHonk() {
+            try {
+                if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                if (audioCtx.state === 'suspended') audioCtx.resume();
+
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(400, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(150, audioCtx.currentTime + 0.15);
+
+                gain.gain.setValueAtTime(0.05, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.15);
+
+                osc.connect(gain);
+                gain.connect(audioCtx.destination);
+
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.15);
+            } catch (e) {
+                // Audio context failed or not allowed yet, silently ignore
+            }
+        }
+
+        // --- ENTITIES ---
+
+        const goose = {
+            x: 120,
+            y: canvas.height / 2,
+            radius: 14,
+            velocity: 0,
+            gravity: 0.25,
+            jump: -6,
+            rotation: 0,
+            flapTimer: 0,
+
+            draw() {
+                ctx.save();
+                ctx.translate(this.x, this.y);
+
+                // Rotate based on velocity
+                this.rotation = Math.min(Math.PI / 4, Math.max(-Math.PI / 4, (this.velocity * 0.1)));
+                ctx.rotate(this.rotation);
+
+                // Legs
+                ctx.strokeStyle = '#ea580c';
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                ctx.moveTo(-5, 8);
+                ctx.lineTo(-10, 18);
+                ctx.moveTo(2, 8);
+                ctx.lineTo(-3, 18);
+                ctx.stroke();
+
+                // Body
+                ctx.fillStyle = '#ffffff';
+                ctx.beginPath();
+                ctx.ellipse(0, 0, 18, 12, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Tail
+                ctx.beginPath();
+                ctx.moveTo(-15, 0);
+                ctx.lineTo(-25, -5);
+                ctx.lineTo(-15, 8);
+                ctx.fill();
+
+                // Neck & Head
+                ctx.beginPath();
+                ctx.ellipse(15, -6, 10, 6, Math.PI / 6, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Beak
+                ctx.fillStyle = '#f97316'; // Orange
+                ctx.beginPath();
+                ctx.moveTo(22, -6);
+                ctx.lineTo(34, -4);
+                ctx.lineTo(22, -1);
+                ctx.fill();
+
+                // Eye
+                ctx.fillStyle = '#000000';
+                ctx.beginPath();
+                ctx.arc(17, -8, 2, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Wing (Flapping animation)
+                ctx.fillStyle = '#f1f5f9'; // Slightly darker white for contrast
+                ctx.beginPath();
+                let wingY = (gameState === 'PLAYING' && frames % 20 < 10) ? -6 : 4;
+                let wingAngle = (gameState === 'PLAYING' && frames % 20 < 10) ? -Math.PI / 6 : Math.PI / 6;
+
+                ctx.save();
+                ctx.translate(0, 0);
+                ctx.rotate(wingAngle);
+                ctx.ellipse(0, 5, 12, 5, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.strokeStyle = '#cbd5e1';
+                ctx.lineWidth = 1;
+                ctx.stroke();
+                ctx.restore();
+
+                ctx.restore();
+            },
+
+            update() {
+                this.velocity += this.gravity;
+                this.y += this.velocity;
+
+                // Floor collision
+                if (this.y + this.radius >= canvas.height - bg.groundHeight) {
+                    this.y = canvas.height - bg.groundHeight - this.radius;
+                    gameOver();
+                }
+                // Ceiling collision
+                if (this.y - this.radius <= 0) {
+                    this.y = this.radius;
+                    this.velocity = 0;
+                }
+            },
+
+            flap() {
+                this.velocity = this.jump;
+                playHonk();
+            }
+        };
+
+        const windmills = {
+            items: [],
+            width: 60,
+            gap: 160,
+            dx: gameSpeed,
+
+            draw() {
+                for (let i = 0; i < this.items.length; i++) {
+                    let p = this.items[i];
+
+                    // Draw Bottom Windmill (Tower)
+                    drawBrickTower(p.x, canvas.height - bg.groundHeight - p.bottomHeight, this.width, p.bottomHeight, false);
+                    // Draw Bottom Sails
+                    drawSails(p.x + this.width / 2, canvas.height - bg.groundHeight - p.bottomHeight + 10, p.angle);
+
+                    // Draw Top Windmill (Tower upside down)
+                    drawBrickTower(p.x, 0, this.width, p.topHeight, true);
+                    // Draw Top Sails
+                    drawSails(p.x + this.width / 2, p.topHeight - 10, p.angle);
+                }
+            },
+
+            update() {
+                // Add new windmills
+                if (frames % 100 === 0) {
+                    let minHeight = 50;
+                    let maxPos = canvas.height - bg.groundHeight - minHeight - this.gap;
+                    let topHeight = Math.floor(Math.random() * (maxPos - minHeight + 1) + minHeight);
+
+                    this.items.push({
+                        x: canvas.width,
+                        topHeight: topHeight,
+                        bottomHeight: canvas.height - bg.groundHeight - topHeight - this.gap,
+                        passed: false,
+                        angle: Math.random() * Math.PI // Random starting angle for sails
+                    });
+                }
+
+                for (let i = 0; i < this.items.length; i++) {
+                    let p = this.items[i];
+                    p.x -= this.dx;
+                    p.angle += 0.02; // Rotate sails
+
+                    // Collision Detection
+                    // Using simple AABB (Axis-Aligned Bounding Box) for the towers
+                    // We make the hitbox slightly smaller than the visual width to be forgiving
+                    let gooseLeft = goose.x - goose.radius + 4;
+                    let gooseRight = goose.x + goose.radius - 4;
+                    let gooseTop = goose.y - goose.radius + 4;
+                    let gooseBottom = goose.y + goose.radius - 4;
+
+                    let pipeLeft = p.x;
+                    let pipeRight = p.x + this.width;
+
+                    // Hit top pipe
+                    if (gooseRight > pipeLeft && gooseLeft < pipeRight && gooseTop < p.topHeight) {
+                        gameOver();
+                    }
+                    // Hit bottom pipe
+                    if (gooseRight > pipeLeft && gooseLeft < pipeRight && gooseBottom > canvas.height - bg.groundHeight - p.bottomHeight) {
+                        gameOver();
+                    }
+
+                    // Score point
+                    if (p.x + this.width < goose.x && !p.passed) {
+                        score++;
+                        currentScoreEl.innerText = score;
+                        p.passed = true;
+                    }
+
+                    // Remove off-screen pipes
+                    if (p.x + this.width < 0) {
+                        this.items.shift();
+                        i--;
+                    }
+                }
+            },
+
+            reset() {
+                this.items = [];
+            }
+        };
+
+        const bg = {
+            groundHeight: 80,
+            groundX: 0,
+            clouds: [],
+            tulips: [],
+
+            init() {
+                // Generate clouds
+                for (let i = 0; i < 5; i++) {
+                    this.clouds.push({
+                        x: Math.random() * canvas.width,
+                        y: Math.random() * (canvas.height / 2),
+                        w: 50 + Math.random() * 50,
+                        speed: 0.2 + Math.random() * 0.3
+                    });
+                }
+                // Generate tulips
+                const colors = ['#ef4444', '#f59e0b', '#ec4899', '#a855f7', '#ffffff'];
+                for (let i = 0; i < 15; i++) {
+                    this.tulips.push({
+                        x: Math.random() * canvas.width,
+                        color: colors[Math.floor(Math.random() * colors.length)]
+                    });
+                }
+            },
+
+            drawSky() {
+                let grd = ctx.createLinearGradient(0, 0, 0, canvas.height);
+                grd.addColorStop(0, "#4facfe");
+                grd.addColorStop(1, "#00f2fe");
+                ctx.fillStyle = grd;
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                // Draw clouds
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+                this.clouds.forEach(c => {
+                    ctx.beginPath();
+                    ctx.arc(c.x, c.y, c.w / 2, 0, Math.PI * 2);
+                    ctx.arc(c.x + c.w / 3, c.y - c.w / 4, c.w / 2.5, 0, Math.PI * 2);
+                    ctx.arc(c.x + c.w / 1.5, c.y, c.w / 2.5, 0, Math.PI * 2);
+                    ctx.fill();
+                });
+            },
+
+            drawGround() {
+                let groundY = canvas.height - this.groundHeight;
+
+                // Background canal
+                ctx.fillStyle = '#0ea5e9'; // Water blue
+                ctx.fillRect(0, groundY - 15, canvas.width, 15);
+
+                // Green ground
+                ctx.fillStyle = '#22c55e';
+                ctx.fillRect(0, groundY, canvas.width, this.groundHeight);
+
+                // Ground texture (grass lines)
+                ctx.fillStyle = '#16a34a';
+                ctx.fillRect(0, groundY, canvas.width, 6);
+
+                // Draw Tulips
+                this.tulips.forEach(t => {
+                    ctx.save();
+                    ctx.translate(t.x, groundY + 15);
+
+                    // Stem
+                    ctx.strokeStyle = '#15803d';
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.moveTo(0, 0);
+                    ctx.lineTo(0, 15);
+                    ctx.stroke();
+
+                    // Flower
+                    ctx.fillStyle = t.color;
+                    ctx.beginPath();
+                    ctx.arc(0, 0, 6, 0, Math.PI);
+                    ctx.moveTo(-6, 0);
+                    ctx.lineTo(-4, -6);
+                    ctx.lineTo(-2, 0);
+                    ctx.lineTo(0, -8);
+                    ctx.lineTo(2, 0);
+                    ctx.lineTo(4, -6);
+                    ctx.lineTo(6, 0);
+                    ctx.fill();
+
+                    ctx.restore();
+                });
+            },
+
+            update() {
+                if (gameState === 'PLAYING') {
+                    // Parallax clouds
+                    this.clouds.forEach(c => {
+                        c.x -= c.speed;
+                        if (c.x + c.w < 0) {
+                            c.x = canvas.width + c.w;
+                            c.y = Math.random() * (canvas.height / 2);
+                        }
+                    });
+
+                    // Scroll ground/tulips
+                    this.tulips.forEach(t => {
+                        t.x -= gameSpeed;
+                        if (t.x < -20) {
+                            t.x = canvas.width + 20;
+                        }
+                    });
+                }
+            }
+        };
+
+        // --- DRAWING HELPERS ---
+
+        function drawBrickTower(x, y, w, h, isUpsideDown) {
+            ctx.fillStyle = '#b45309'; // Dark orange/brown brick base
+
+            // Base shape - slightly tapered like a windmill
+            ctx.beginPath();
+            if (isUpsideDown) {
+                ctx.moveTo(x + 5, y);
+                ctx.lineTo(x + w - 5, y);
+                ctx.lineTo(x + w, y + h);
+                ctx.lineTo(x, y + h);
+            } else {
+                ctx.moveTo(x, y);
+                ctx.lineTo(x + w, y);
+                ctx.lineTo(x + w - 5, y + h);
+                ctx.lineTo(x + 5, y + h);
+            }
+            ctx.fill();
+
+            // Brick pattern overlay
+            ctx.strokeStyle = 'rgba(0,0,0,0.2)';
+            ctx.lineWidth = 1;
+            for (let i = 0; i < h; i += 10) {
+                ctx.beginPath();
+                ctx.moveTo(x, y + i);
+                ctx.lineTo(x + w, y + i);
+                ctx.stroke();
+
+                // Vertical brick lines
+                let offset = (i / 10) % 2 === 0 ? 0 : 10;
+                for (let j = 0; j < w; j += 20) {
+                    if (x + j + offset < x + w) {
+                        ctx.beginPath();
+                        ctx.moveTo(x + j + offset, y + i);
+                        ctx.lineTo(x + j + offset, y + i + 10);
+                        ctx.stroke();
+                    }
+                }
+            }
+
+            // Roof cap
+            ctx.fillStyle = '#1e293b'; // Dark roof
+            ctx.beginPath();
+            if (isUpsideDown) {
+                ctx.moveTo(x - 5, y + h);
+                ctx.lineTo(x + w + 5, y + h);
+                ctx.lineTo(x + w / 2, y + h + 20);
+            } else {
+                ctx.moveTo(x - 5, y);
+                ctx.lineTo(x + w + 5, y);
+                ctx.lineTo(x + w / 2, y - 20);
+            }
+            ctx.fill();
+        }
+
+        function drawSails(x, y, angle) {
+            ctx.save();
+            ctx.translate(x, y);
+            ctx.rotate(angle);
+
+            // Hub
+            ctx.fillStyle = '#475569';
+            ctx.beginPath();
+            ctx.arc(0, 0, 6, 0, Math.PI * 2);
+            ctx.fill();
+
+            // 4 Arms
+            for (let i = 0; i < 4; i++) {
+                ctx.rotate(Math.PI / 2);
+
+                // Main beam
+                ctx.fillStyle = '#78350f';
+                ctx.fillRect(-2, 0, 4, 45);
+
+                // Sail cloth/lattice
+                ctx.fillStyle = '#fef3c7'; // Cream color cloth
+                ctx.strokeStyle = '#92400e';
+                ctx.lineWidth = 1;
+
+                ctx.fillRect(2, 10, 16, 32);
+                ctx.strokeRect(2, 10, 16, 32);
+
+                // Lattice lines
+                ctx.beginPath();
+                for (let j = 14; j <= 38; j += 6) {
+                    ctx.moveTo(2, j);
+                    ctx.lineTo(18, j);
+                }
+                ctx.moveTo(10, 10);
+                ctx.lineTo(10, 42);
+                ctx.stroke();
+            }
+
+            ctx.restore();
+        }
+
+        // --- GAME LOGIC ---
+
+        function init() {
+            bg.init();
+            resetGame();
+            loop();
+        }
+
+        function resetGame() {
+            goose.y = canvas.height / 2;
+            goose.velocity = 0;
+            goose.rotation = 0;
+            windmills.reset();
+            score = 0;
+            frames = 0;
+            currentScoreEl.innerText = score;
+        }
+
+        function gameOver() {
+            gameState = 'GAMEOVER';
+
+            if (score > bestScore) {
+                bestScore = score;
+                localStorage.setItem('flappyGooseBest', bestScore);
+            }
+
+            finalScoreEl.innerText = score;
+            bestScoreEl.innerText = bestScore;
+
+            scoreDisplay.classList.add('hidden');
+            gameOverScreen.classList.remove('hidden');
+        }
+
+        function handleInput() {
+            if (gameState === 'START') {
+                gameState = 'PLAYING';
+                startScreen.classList.add('hidden');
+                scoreDisplay.classList.remove('hidden');
+                goose.flap();
+                // Ensure audio context starts on user interaction
+                if (audioCtx && audioCtx.state === 'suspended') {
+                    audioCtx.resume();
+                }
+            } else if (gameState === 'PLAYING') {
+                goose.flap();
+            } else if (gameState === 'GAMEOVER') {
+                resetGame();
+                gameState = 'START';
+                gameOverScreen.classList.add('hidden');
+                startScreen.classList.remove('hidden');
+            }
+        }
+
+        // --- MAIN LOOP ---
+
+        function loop() {
+            // Clear canvas via sky draw
+            bg.drawSky();
+
+            if (gameState === 'PLAYING') {
+                windmills.update();
+                goose.update();
+                frames++;
+            }
+
+            // Always draw everything so it looks alive even on START/GAMEOVER
+            bg.update();
+            windmills.draw();
+            bg.drawGround();
+
+            // Bobbing effect on start screen
+            if (gameState === 'START') {
+                goose.y = (canvas.height / 2) + Math.sin(frames * 0.05) * 10;
+                frames++;
+            }
+
+            goose.draw();
+
+            requestAnimationFrame(loop);
+        }
+
+        // --- EVENT LISTENERS ---
+
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'Space' || e.code === 'ArrowUp') {
+                e.preventDefault();
+                handleInput();
+            }
+        });
+
+        canvas.addEventListener('mousedown', handleInput);
+        canvas.addEventListener('touchstart', (e) => {
+            e.preventDefault(); // Prevent double firing & scrolling
+            handleInput();
+        }, { passive: false });
+
+        // Start
+        init();
+
+    </script>
+</body>
+
+</html>
